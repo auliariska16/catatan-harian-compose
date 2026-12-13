@@ -1,46 +1,62 @@
 package com.example.catatanapp.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.catatanapp.data.Catatan
+import com.example.catatanapp.data.CatatanDatabase
 import com.example.catatanapp.data.CatatanRepository
+import com.example.catatanapp.data.PengaturanDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * CatatanViewModel bertindak sebagai pengelola logika bisnis dan state layar catatan harian.
- * Bertahan saat terjadi perubahan konfigurasi (seperti rotasi layar) dan otomatis dibersihkan saat layar ditutup.
- * Menggunakan [CatatanRepository] sebagai sumber data.
+ * CatatanViewModel mengelola state layar dan logika bisnis menggunakan AndroidViewModel.
+ * Berinteraksi dengan [CatatanRepository] untuk persistensi data Room dan DataStore.
  */
-class CatatanViewModel : ViewModel() {
-    // Instance repository untuk mengakses data catatan harian
-    private val repository = CatatanRepository()
+class CatatanViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = CatatanRepository(
+        dao = CatatanDatabase.getInstance(application).catatanDao(),
+        pengaturan = PengaturanDataStore(application)
+    )
 
-    // MutableStateFlow internal untuk memutakhirkan state UI secara reaktif
     private val _uiState = MutableStateFlow(CatatanUiState())
-
-    // StateFlow publik read-only yang diobservasi oleh Composable UI
     val uiState: StateFlow<CatatanUiState> = _uiState.asStateFlow()
 
+    private var namaInputSudahDisiapkan = false
+
     init {
-        // Blok init berjalan saat ViewModel pertama kali dibuat.
-        // Memuat data awal dan mendengarkan perubahan pada Flow repository.
         viewModelScope.launch {
-            repository.muatAwal()
-            repository.catatan.collect { daftar ->
-                _uiState.update {
-                    it.copy(daftar = daftar, sedangMemuat = false)
+            try {
+                combine(
+                    repository.catatan,
+                    repository.namaPengguna,
+                    repository.tampilkanIsi
+                ) { daftar, nama, tampilkan ->
+                    Triple(daftar, nama, tampilkan)
+                }.collect { (daftar, nama, tampilkan) ->
+                    _uiState.update { state ->
+                        val namaInput = if (namaInputSudahDisiapkan) state.namaInput else nama
+                        namaInputSudahDisiapkan = true
+                        state.copy(
+                            daftar = daftar,
+                            namaTersimpan = nama,
+                            namaInput = namaInput,
+                            tampilkanIsi = tampilkan,
+                            sedangMemuat = false
+                        )
+                    }
                 }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(pesan = "Gagal memuat data: ${e.localizedMessage}", sedangMemuat = false) }
             }
         }
     }
 
-    /**
-     * Fungsi utama penerima event (intent) dari UI.
-     * Mengarahkan setiap [CatatanEvent] ke fungsi penanganan yang sesuai.
-     */
     fun onEvent(event: CatatanEvent) {
         when (event) {
             is CatatanEvent.JudulBerubah ->
@@ -51,47 +67,134 @@ class CatatanViewModel : ViewModel() {
                 _uiState.update { it.copy(tanggalInput = event.nilai, pesan = null) }
             is CatatanEvent.MoodBerubah ->
                 _uiState.update { it.copy(moodInput = event.nilai, pesan = null) }
+            is CatatanEvent.PencarianBerubah ->
+                _uiState.update { it.copy(pencarianQuery = event.nilai) }
             CatatanEvent.Simpan -> simpan()
             is CatatanEvent.Hapus -> hapus(event.id)
+            is CatatanEvent.MulaiUbah -> {
+                _uiState.update {
+                    it.copy(
+                        catatanYangDiedit = event.catatan,
+                        judulInput = event.catatan.judul,
+                        isiInput = event.catatan.isi,
+                        tanggalInput = event.catatan.tanggal,
+                        moodInput = event.catatan.mood,
+                        pesan = null
+                    )
+                }
+            }
+            CatatanEvent.BatalUbah -> bersihkanForm()
+            is CatatanEvent.NamaBerubah ->
+                _uiState.update { it.copy(namaInput = event.nilai) }
+            CatatanEvent.SimpanNama -> simpanNama()
+            is CatatanEvent.TampilkanIsiBerubah -> ubahTampilanIsi(event.nilai)
         }
     }
 
-    /**
-     * Memvalidasi input dan menyimpan catatan harian baru ke dalam repository.
-     */
     private fun simpan() {
         val sekarang = _uiState.value
-        // Validasi: Judul tidak boleh kosong
         if (sekarang.judulInput.isBlank()) {
-            _uiState.update { it.copy(pesan = "Judul tidak boleh kosong") }
+            _uiState.update { it.copy(pesan = "Judul catatan tidak boleh kosong") }
             return
         }
         val judul = sekarang.judulInput.trim()
         val isi = sekarang.isiInput.trim()
         val tanggal = sekarang.tanggalInput.trim().ifBlank { "Hari Ini" }
         val mood = sekarang.moodInput.trim().ifBlank { "Umum" }
+        val yangDiedit = sekarang.catatanYangDiedit
 
         viewModelScope.launch {
-            repository.tambah(judul, isi, tanggal, mood)
-            // Reset input field setelah berhasil menyimpan dan tampilkan pesan sukses
-            _uiState.update {
-                it.copy(
-                    judulInput = "",
-                    isiInput = "",
-                    tanggalInput = "",
-                    moodInput = "",
-                    pesan = "Catatan harian tersimpan"
-                )
+            try {
+                if (yangDiedit == null) {
+                    repository.tambah(judul, isi, tanggal, mood)
+                    _uiState.update {
+                        it.copy(
+                            judulInput = "",
+                            isiInput = "",
+                            tanggalInput = "",
+                            moodInput = "",
+                            pesan = "Catatan berhasil disimpan"
+                        )
+                    }
+                } else {
+                    repository.ubah(
+                        yangDiedit.copy(
+                            judul = judul,
+                            isi = isi,
+                            tanggal = tanggal,
+                            mood = mood
+                        )
+                    )
+                    _uiState.update {
+                        it.copy(
+                            judulInput = "",
+                            isiInput = "",
+                            tanggalInput = "",
+                            moodInput = "",
+                            catatanYangDiedit = null,
+                            pesan = "Catatan berhasil diperbarui"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(pesan = "Gagal menyimpan: ${e.localizedMessage}") }
             }
         }
     }
 
-    /**
-     * Menghapus catatan dari repository berdasarkan ID.
-     */
-    private fun hapus(id: Int) {
+    private fun hapus(id: Long) {
         viewModelScope.launch {
-            repository.hapus(id)
+            try {
+                repository.hapus(id)
+                _uiState.update { state ->
+                    val sedangMengeditIni = state.catatanYangDiedit?.id == id
+                    if (sedangMengeditIni) {
+                        state.copy(
+                            catatanYangDiedit = null,
+                            judulInput = "",
+                            isiInput = "",
+                            tanggalInput = "",
+                            moodInput = "",
+                            pesan = "Catatan dihapus"
+                        )
+                    } else {
+                        state.copy(pesan = "Catatan dihapus")
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(pesan = "Gagal menghapus: ${e.localizedMessage}") }
+            }
+        }
+    }
+
+    private fun simpanNama() {
+        val nama = _uiState.value.namaInput
+        viewModelScope.launch {
+            try {
+                repository.simpanNama(nama)
+                _uiState.update { it.copy(pesan = "Nama penulis diperbarui") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(pesan = "Gagal menyimpan nama") }
+            }
+        }
+    }
+
+    private fun ubahTampilanIsi(tampilkan: Boolean) {
+        viewModelScope.launch {
+            repository.simpanTampilkanIsi(tampilkan)
+        }
+    }
+
+    private fun bersihkanForm() {
+        _uiState.update {
+            it.copy(
+                judulInput = "",
+                isiInput = "",
+                tanggalInput = "",
+                moodInput = "",
+                catatanYangDiedit = null,
+                pesan = null
+            )
         }
     }
 }

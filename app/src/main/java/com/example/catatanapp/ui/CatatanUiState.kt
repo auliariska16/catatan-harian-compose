@@ -3,16 +3,7 @@ package com.example.catatanapp.ui
 import com.example.catatanapp.data.Catatan
 
 /**
- * Data class yang menyimpan seluruh keadaan (State) UI untuk layar catatan harian pada waktu tertentu.
- * Menjadi representasi tunggal (Single Source of Truth) bagi komponen Composable untuk dirender.
- *
- * @property daftar Daftar objek [Catatan] yang saat ini tersimpan.
- * @property judulInput Nilai teks saat ini pada input field Judul.
- * @property isiInput Nilai teks saat ini pada input field Isi catatan.
- * @property tanggalInput Nilai teks saat ini pada input field Tanggal.
- * @property moodInput Nilai teks saat ini pada input field Mood / Kategori.
- * @property sedangMemuat Status apakah aplikasi sedang dalam proses memuat data awal.
- * @property pesan Pesan status atau umpan balik (feedback/error) bagi pengguna.
+ * State UI yang merepresentasikan seluruh keadaan layar catatan harian (Single Source of Truth).
  */
 data class CatatanUiState(
     val daftar: List<Catatan> = emptyList(),
@@ -20,6 +11,25 @@ data class CatatanUiState(
     val isiInput: String = "",
     val tanggalInput: String = "",
     val moodInput: String = "",
+    val pencarianQuery: String = "",
     val sedangMemuat: Boolean = true,
-    val pesan: String? = null
-)
+    val pesan: String? = null,
+    val catatanYangDiedit: Catatan? = null,
+    val namaInput: String = "",
+    val namaTersimpan: String = "",
+    val tampilkanIsi: Boolean = true
+) {
+    val sedangMengedit: Boolean get() = catatanYangDiedit != null
+
+    val daftarDifilter: List<Catatan>
+        get() = if (pencarianQuery.isBlank()) {
+            daftar
+        } else {
+            daftar.filter {
+                it.judul.contains(pencarianQuery, ignoreCase = true) ||
+                        it.isi.contains(pencarianQuery, ignoreCase = true) ||
+                        it.mood.contains(pencarianQuery, ignoreCase = true) ||
+                        it.tanggal.contains(pencarianQuery, ignoreCase = true)
+            }
+        }
+}

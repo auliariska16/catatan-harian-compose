@@ -1,18 +1,21 @@
 package com.example.catatanapp.data
 
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
 /**
- * Data class yang merepresentasikan entitas sebuah Catatan Harian.
- *
- * @property id Nomor identifikasi unik untuk setiap catatan.
- * @property judul Judul atau topik dari catatan harian.
- * @property isi Rincian atau isi lengkap dari catatan harian.
- * @property tanggal Tanggal pembuatan/kejadian catatan harian.
- * @property mood Kategori mood atau suasana hati catatan harian.
+ * Entitas Room yang merepresentasikan tabel `catatan` di database SQLite.
+ * Menyimpan informasi id, judul, isi, tanggal, mood, dan timestamp pembuatan.
  */
+@Entity(tableName = "catatan")
 data class Catatan(
-    val id: Int,
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
     val judul: String,
     val isi: String,
-    val tanggal: String,
-    val mood: String
+    val tanggal: String = "",
+    val mood: String = "Umum",
+    @ColumnInfo(name = "dibuat_pada")
+    val dibuatPada: Long = System.currentTimeMillis()
 )
